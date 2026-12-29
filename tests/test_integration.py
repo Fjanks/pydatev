@@ -22,6 +22,7 @@ def test_create_save_and_load_buchungsstapel(tmp_path):
         sachkontennummernlänge=4,
         datum_von=datetime.date(2021, 1, 1),
         datum_bis=datetime.date(2021, 12, 31),
+        erzeugt_am=datetime.datetime(2026, 12, 29, 18, 42, 11, 476000),
     )
 
     # Add some nonsense data

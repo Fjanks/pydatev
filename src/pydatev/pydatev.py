@@ -324,8 +324,9 @@ class DatevDataCategory(object):
                 "The Datev file specification require that the filename has the format EXTF_<arbitrary-name>.csv, e.g. EXTF_Buchungsstapel__<date_time>_<export number>.csv ."
             )
         if self._metadata["Erzeugt am"] is None:
-            now = datetime.datetime.now()
-            self._metadata["Erzeugt am"] = now.replace(microsecond=now.microsecond // 1000 * 1000)  # DATEV stores milliseconds
+            print(
+                "Warning: The metadata field 'Erzeugt am' is empty. Some tools may refuse to load this file."
+            )
         text = self._metadata.serialize()[0] + "\r\n" + self.serialize_data() + "\r\n"
         try:
             content = text.encode(DATEV_ENCODING)
@@ -429,6 +430,7 @@ class Buchungsstapel(DatevDataCategory):
         sachkontennummernlänge=None,
         datum_von=None,
         datum_bis=None,
+        erzeugt_am=None,
         waehrungskennzeichen=None,
         version=13,
     ):
@@ -443,6 +445,7 @@ class Buchungsstapel(DatevDataCategory):
         sachkontennummernlänge: int
         datum_von:              datetime.date
         datum_bis:              datetime.date
+        erzeugt_am:             datetime.date, defaults to datetime.datetime.now()
         waehrungskennzeichen:   str, optional, but recommended
         version:                int, optional, defaults to 13 (the current DATEV format version)
         """
@@ -478,6 +481,7 @@ class Buchungsstapel(DatevDataCategory):
             self._metadata["Sachkontennummernlänge"] = sachkontennummernlänge
             self._metadata["Datum von"] = datum_von
             self._metadata["Datum bis"] = datum_bis
+            self._metadata["Erzeugt am"] = datetime.datetime.now() if erzeugt_am is None else erzeugt_am
             self._metadata["Währungskennzeichen"] = waehrungskennzeichen
         else:
             self.load(filename)

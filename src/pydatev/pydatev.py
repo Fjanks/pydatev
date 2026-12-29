@@ -280,10 +280,11 @@ class DatevDataCategory(object):
         """
         with open(filename, "rb") as f:
             raw = f.read()
-        if raw.startswith(b"\xef\xbb\xbf"):
+        try:
             text = raw.decode("utf-8-sig")
-        else:
+        except UnicodeDecodeError:
             text = raw.decode(DATEV_ENCODING, errors="replace")
+
         content = text.splitlines()
         header_line = content[0]
         column_line = content[1]

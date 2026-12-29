@@ -111,23 +111,20 @@ def test_umsatz_rejects_bool():
         bs.add_buchung(umsatz=True)
 
 
-def test_column_headings_use_official_datev_names(tmp_path):
+def test_column_headings_and_aliases():
     bs = make_bs()
-    bs.add_buchung(umsatz=1.0, soll_haben="S", konto="4930", gegenkonto="1200", belegdatum=datetime.date(2026, 5, 6))
-    path = tmp_path / "EXTF_head.csv"
-    bs.save(str(path))
-    headings = path.read_bytes().decode("cp1252").splitlines()[1].split(";")
-    assert headings[6] == "Konto"
-    assert "KOST1 - Kostenstelle" in headings
-    # The Python-side key stays the same, so existing code keeps working.
-    loaded = pydatev.Buchungsstapel(filename=str(path))
-    assert loaded.data[0]["Kontonummer"] == "4930"
+    # Test default heading labels
+    entry = bs.add_buchung(umsatz=34.56, soll_haben="S", konto="3333", gegenkonto="1111", belegdatum=datetime.date(2021, 2, 1))
+    header = bs.serialize_data().splitlines()[0]
+    assert ";Konto;" in header and ";Kontonummer;" not in header
+    assert ";KOST1 - Kostenstelle;" in header and ";Kost 1 - Kostenstelle;" not in header
+    assert ";Buchungstyp;" in header and ";Buchungstyp (Anzahlungen);" not in header
 
-
-def test_buchungstyp_heading_matches_datev(tmp_path):
-    bs = make_bs()
-    bs.add_buchung(umsatz=1.0, soll_haben="S", konto="4930", gegenkonto="1200", belegdatum=datetime.date(2026, 5, 6))
-    path = tmp_path / "EXTF_bt.csv"
-    bs.save(str(path))
-    headings = path.read_bytes().decode("cp1252").splitlines()[1].split(";")
-    assert headings[95] == "Buchungstyp"
+    # Test heading labels after using original label names.
+    entry["Kontonummer"] = "3333"
+    entry["Kost 1 - Kostenstelle"] = "kostenstelle"
+    entry["Buchungstyp (Anzahlungen)"] = "AN"
+    header = bs.serialize_data().splitlines()[0]
+    assert ";Konto;" not in header and "Kontonummer;" in header
+    assert ";KOST1 - Kostenstelle;" not in header and "Kost 1 - Kostenstelle;" in header
+    assert ";Buchungstyp;" not in header and "Buchungstyp (Anzahlungen);" in header

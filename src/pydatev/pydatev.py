@@ -10,12 +10,17 @@ import datetime
 from collections import UserDict
 import decimal
 import pickle
-import pkg_resources
+import tempfile
+from importlib import resources
 
 try:
     import pandas as pd
 except ImportError:
     pass
+
+
+# DATEV reads and writes EXTF files as Windows-1252 (not ISO-8859-1, which lacks the euro sign).
+DATEV_ENCODING = "cp1252"
 
 
 class DatevFormatError(ValueError):
@@ -24,7 +29,7 @@ class DatevFormatError(ValueError):
     pass
 
 
-with pkg_resources.resource_stream(__name__, "format-specifications.dat") as f:
+with resources.files(__package__).joinpath("format-specifications.dat").open("rb") as f:
     specifications = pickle.load(f)
 
 
@@ -39,14 +44,19 @@ class DatevEntry(UserDict):
         self._aliases = dict(
             [(f["LabelAlias"], f["Label"]) for f in fields if ("LabelAlias" in f and f["LabelAlias"] is not None)]
         )
+        self._used_aliases = dict([(value, key) for key, value in self._aliases.items()])
         self._fields_dict = dict([(field["Label"], field) for field in fields])
         for field in self._fields:
-            self[field["Label"]] = None
+            super().__setitem__(field["Label"], None)
 
     def __setitem__(self, key, value):
-        # check if key is valid
+        # Remove keys that are not an alias.
+        if key in self._used_aliases:
+            del self._used_aliases[key]
+        # Replace alias keys.
         if key in self._aliases:
             key = self._aliases[key]
+        # Check if the key is valid.
         if key not in self._labels:
             raise KeyError("Adding new keys is not allowed.")
         # check if datatype of value is valid
@@ -54,8 +64,10 @@ class DatevEntry(UserDict):
         decimal_places = int(self._fields_dict[key]["DecimalPlaces"])
         if value is not None:
             if format_type == "Betrag":
-                if not isinstance(value, (float, decimal.Decimal)):
-                    raise DatevFormatError("The value for key '{}' needs to be of type float.".format(key))
+                if isinstance(value, bool) or not isinstance(value, (int, float, decimal.Decimal)):
+                    raise DatevFormatError(
+                        "The value for key '{}' needs to be a number (int, float or decimal.Decimal).".format(key)
+                    )
             elif format_type == "Datum":
                 if (
                     type(value) is not datetime.date
@@ -78,8 +90,10 @@ class DatevEntry(UserDict):
                 if not isinstance(value, int):
                     raise DatevFormatError("The value for key '{}' needs to be of type int.".format(key))
             elif format_type == "Zahl" and decimal_places > 0:
-                if not isinstance(value, float):
-                    raise DatevFormatError("The value for key '{}' needs to be of type float.".format(key))
+                if isinstance(value, bool) or not isinstance(value, (int, float, decimal.Decimal)):
+                    raise DatevFormatError(
+                        "The value for key '{}' needs to be a number (int, float or decimal.Decimal).".format(key)
+                    )
             elif format_type == "Zeitstempel":
                 if not isinstance(value, datetime.datetime):
                     raise DatevFormatError("The value for key '{}' needs to be of type datetime.datetime.".format(key))
@@ -89,13 +103,19 @@ class DatevEntry(UserDict):
         # set value
         super().__setitem__(key, value)
 
+    def __getitem__(self, key):
+        if key in self._aliases:
+            key = self._aliases[key]
+        return super().__getitem__(key)
+
     def __str__(self):
         """Show the date of the entry that is set, but not the fields that are set to None."""
         s = "{"
         for label in self._labels:
             if self[label] is None:
                 continue
-            s += "{}: {}, ".format(label, self[label])
+            label_name = label if label not in self._used_aliases else self._used_aliases[label]
+            s += "{}: {}, ".format(label_name, self[label])
         s = s[:-2] + "}"
         return s
 
@@ -104,14 +124,18 @@ class DatevEntry(UserDict):
         missing = []
         for field in self._fields:
             if int(field["Necessary"]) == 1:
-                if self[field["Label"]] is None:
-                    missing.append(field["Label"])
+                label = field["Label"]
+                if self[label] is None:
+                    label_name = label if label not in self._used_aliases else self._used_aliases[label]
+                    missing.append(label_name)
         if len(missing) > 0:
             raise DatevFormatError("The following necessary values are missing: " + str(missing))
         return True
 
     def python2datev(self, key):
         """Return value in datev format."""
+        if key in self._aliases:
+            key = self._aliases[key]
         value = self[key]
         format_type = self._fields_dict[key]["FormatType"]
         length = -1 if self._fields_dict[key]["Length"] is None else int(self._fields_dict[key]["Length"])
@@ -147,7 +171,7 @@ class DatevEntry(UserDict):
 
             elif format_type == "Zeitstempel":
                 s = "{:0>4d}{:0>2d}{:0>2d}{:0>2d}{:0>2d}{:0>2d}{:0>3d}".format(
-                    value.year, value.month, value.day, value.hour, value.minute, value.second, value.microsecond
+                    value.year, value.month, value.day, value.hour, value.minute, value.second, value.microsecond // 1000
                 )
 
             else:
@@ -165,8 +189,9 @@ class DatevEntry(UserDict):
 
     def serialize(self):
         """Convert data to a string as it is represented in a DATEV file. For the inverse operation, see self.parse()."""
+        columns = [(self._used_aliases[label] if label in self._used_aliases else label) for label in self._labels]
         parts = [self.python2datev(field["Label"]) for field in self._fields]
-        return ";".join(parts)
+        return ";".join(parts), ";".join(columns)
 
     def datev2python(self, key, string, year=None):
         """Parse a string containing a single datum from a DATEV-file and save the content as a python datatype in self[key].
@@ -210,20 +235,24 @@ class DatevEntry(UserDict):
         elif format_type == "Zeitstempel":
             t = string
             value = datetime.datetime(
-                int(t[:4]), int(t[4:6]), int(t[6:8]), int(t[8:10]), int(t[10:12]), int(t[12:14]), int(t[14:17])
+                int(t[:4]), int(t[4:6]), int(t[6:8]), int(t[8:10]), int(t[10:12]), int(t[12:14]), int(t[14:17] or 0) * 1000
             )
-        self[key] = value
+        return value
 
-    def parse(self, line, year=None, linenumber=None):
+    def parse(self, line, column_line=None, year=None, linenumber=None):
         """Read a string of one line from a DATEV file, convert the content to python datatypes and store the results. For the inverse operation, see self.serialize().
 
         Parameters
         ----------
         line:   str
+        column_line: str
         year:   int
         linenumber: int
         """
         values = line.split(";")
+        columns = column_line.split(";") if isinstance(column_line, str) else self._labels
+        if len(columns) != len(values):
+            raise IOError("Unable to parse line: " + line)
         if len(values) < len(self._labels):
             raise IOError("Unable to parse line: " + line)
         elif len(values) > len(self._labels):
@@ -233,12 +262,13 @@ class DatevEntry(UserDict):
                 "Warning: A line in the datev file has more columns than expected. The following columns are ignored: "
                 + str(ignore)
             )
-        for field, value in zip(self._fields, values):
+        for column, label, value in zip(columns, self._labels, values):
+            label_name = column if column in self._aliases else label
             try:
-                self.datev2python(field["Label"], value, year)
+                self[label_name] = self.datev2python(label, value, year)
             except Exception as e:
                 raise DatevFormatError(
-                    f'Parsing the csv file failed at line {linenumber + 3} in field "{field["Label"]}" (field value is "{value}"). {e.__class__.__name__}: {e.args[0]}.'
+                    f'Parsing the csv file failed at line {linenumber + 3} in field "{label}" (field value is "{value}"). {e.__class__.__name__}: {e.args[0]}.'
                 )
 
     @property
@@ -260,8 +290,14 @@ class DatevDataCategory(object):
         ----------
         filename:       string
         """
-        with open(filename, "r", encoding="ISO-8859-1") as f:
-            content = f.read().splitlines()
+        with open(filename, "rb") as f:
+            raw = f.read()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode(DATEV_ENCODING, errors="replace")
+
+        content = text.splitlines()
         header_line = content[0]
         column_line = content[1]
         entry_lines = content[2:]
@@ -287,9 +323,28 @@ class DatevDataCategory(object):
             raise DatevFormatError(
                 "The Datev file specification require that the filename has the format EXTF_<arbitrary-name>.csv, e.g. EXTF_Buchungsstapel__<date_time>_<export number>.csv ."
             )
-        with open(filename, "w", encoding="ISO-8859-1") as f:
-            f.write(self._metadata.serialize() + "\n")
-            f.write(self.serialize_data())
+        if self._metadata["Erzeugt am"] is None:
+            print(
+                "Warning: The metadata field 'Erzeugt am' is empty. Some tools may refuse to load this file."
+            )
+        text = self._metadata.serialize()[0] + "\r\n" + self.serialize_data() + "\r\n"
+        try:
+            content = text.encode(DATEV_ENCODING)
+        except UnicodeEncodeError as e:
+            raise DatevFormatError(
+                f"The character {text[e.start]!r} cannot be stored in a DATEV file (Windows-1252). Please remove or replace it."
+            ) from None
+        # Write to a temporary file first and move it into place, so a failure never leaves a half-written file behind.
+        directory = os.path.dirname(os.path.abspath(filename))
+        fd, tmp = tempfile.mkstemp(prefix=".tmp_", suffix=".csv", dir=directory)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(content)
+            os.replace(tmp, filename)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
 
     @property
     def data(self):
@@ -312,20 +367,21 @@ class DatevDataCategory(object):
         column_line:    string
         entry_lines:    list of strings
         """
+        # Parse entry lines
         for i, line in enumerate(entry_lines):
             new_entry = self.add_entry()
-            new_entry.parse(line, year=self._metadata["Wirtschaftsjahr-Beginn"].year, linenumber=i)
+            new_entry.parse(line, column_line, year=self._metadata["Wirtschaftsjahr-Beginn"].year, linenumber=i)
 
     def serialize_data(self):
         """Serialize the data of the body of a datev file."""
         lines = []
         # header
         first_entry = self._data[0]
-        lines.append(";".join(first_entry.keys()))
+        lines.append(first_entry.serialize()[1])
         # body
         for entry in self._data:
-            lines.append(entry.serialize())
-        return "\n".join(lines)
+            lines.append(entry.serialize()[0])
+        return "\r\n".join(lines)
 
     def export_as_pandas_dataframe(self):
         """Return data as a pandas DataFrame."""
@@ -374,8 +430,9 @@ class Buchungsstapel(DatevDataCategory):
         sachkontennummernlänge=None,
         datum_von=None,
         datum_bis=None,
+        erzeugt_am=None,
         waehrungskennzeichen=None,
-        version=9,
+        version=13,
     ):
         """If you specify the filename, the data will be loaded from there and the other parameters of this functions are ignored. If you don't specify the filename, a new empty Buchungsstapel will be created using the metadata of the other parameters.
 
@@ -388,8 +445,9 @@ class Buchungsstapel(DatevDataCategory):
         sachkontennummernlänge: int
         datum_von:              datetime.date
         datum_bis:              datetime.date
+        erzeugt_am:             datetime.date, defaults to datetime.datetime.now()
         waehrungskennzeichen:   str, optional, but recommended
-        version:                int, optional
+        version:                int, optional, defaults to 13 (the current DATEV format version)
         """
         super().__init__()
         # Belege live in an attached Belegarchiv (pydatev._belege); set
@@ -423,6 +481,7 @@ class Buchungsstapel(DatevDataCategory):
             self._metadata["Sachkontennummernlänge"] = sachkontennummernlänge
             self._metadata["Datum von"] = datum_von
             self._metadata["Datum bis"] = datum_bis
+            self._metadata["Erzeugt am"] = datetime.datetime.now() if erzeugt_am is None else erzeugt_am
             self._metadata["Währungskennzeichen"] = waehrungskennzeichen
         else:
             self.load(filename)
@@ -430,6 +489,15 @@ class Buchungsstapel(DatevDataCategory):
     def add_entry(self):
         new_entry = super().add_entry()
         new_entry["WKZ Umsatz"] = self._metadata["Währungskennzeichen"]  # set default value
+
+        # Add additional alias. In the format descriptions, "Buchungstyp" is used in versions 4-8 and "Buchungstyp (Anzahlungen)" is used for format versions 9-13, without defining it as an alias. However, "Buchungstyp" seems to be a common label, even in files of version 9-13.
+        if 4 <= self._metadata["Formatversion"] <= 8:
+            new_entry._aliases["Buchungstyp (Anzahlungen)"] = "Buchungstyp"
+            new_entry._used_aliases["Buchungstyp"] = "Buchungstyp (Anzahlungen)"
+        elif 9 <= self._metadata["Formatversion"] <= 13:
+            new_entry._aliases["Buchungstyp"] = "Buchungstyp (Anzahlungen)"
+            new_entry._used_aliases["Buchungstyp (Anzahlungen)"] = "Buchungstyp"
+
         return new_entry
 
     def add_buchung(self, umsatz=None, soll_haben=None, konto=None, gegenkonto=None, belegdatum=None):
@@ -439,7 +507,7 @@ class Buchungsstapel(DatevDataCategory):
         entry = self.add_entry()
         entry["Umsatz (ohne Soll/Haben-Kz)"] = umsatz
         entry["Soll/Haben-Kennzeichen"] = soll_haben
-        entry["Kontonummer"] = konto
+        entry["Konto"] = konto
         entry["Gegenkonto (ohne BU-Schlüssel)"] = gegenkonto
         entry["Belegdatum"] = belegdatum
         return entry

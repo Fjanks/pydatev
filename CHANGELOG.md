@@ -7,6 +7,23 @@ versioning per [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-13
+
+### Fixed
+
+- Import works again on current Python without setuptools (`importlib.resources` instead of the removed `pkg_resources`).
+- Files are read and written as Windows-1252 instead of ISO-8859-1, so the euro sign (€) works. UTF-8 files with BOM are still read.
+- A failed `save()` no longer leaves a half-written CSV behind and never damages an existing file (atomic write).
+- `Erzeugt am` is written in milliseconds (17 digits) as DATEV requires, instead of failing with microseconds.
+- Column headings use the more common label names by default (e.g. `Konto`, `KOST1 - Kostenstelle`, `Buchungstyp`) instead of their alias label names (`Kontonummer`, `Kost 1 - Kostenstelle`, `Buchungstyp (Anzahlungen)`). 
+- `Umsatz` and decimal numbers accept `int` besides `float` and `decimal.Decimal`.
+
+### Changed
+
+- New files default to format version 13 (current DATEV version) instead of 9.
+- Lines end with CRLF, as in DATEV's own exports.
+- Requires Python 3.9 or later.
+
 ## [0.3.0] - 2026-11-22
 
 ### Added
